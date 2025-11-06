@@ -1,143 +1,94 @@
+# main.py
 import os
-import tempfile
-import zipfile
-from fastapi import FastAPI, File, UploadFile, Form
+from fastapi import FastAPI, Request, UploadFile, Form
 from fastapi.responses import FileResponse
 from fastapi.templating import Jinja2Templates
-from fastapi.requests import Request
+from fastapi.staticfiles import StaticFiles
 import geopandas as gpd
-import matplotlib.pyplot as plt
 import numpy as np
-from shapely.geometry import Polygon
-import json
+import matplotlib.pyplot as plt
 import mapclassify
 
 app = FastAPI()
+
+# Setup directories
+os.makedirs("static/output", exist_ok=True)
+os.makedirs("data", exist_ok=True)
+
 templates = Jinja2Templates(directory="templates")
+app.mount("/static", StaticFiles(directory="static"), name="static")
 
-UPLOAD_DIR = tempfile.gettempdir()
-OUTPUT_DIR = tempfile.gettempdir()
-uploaded_file_path = None
-output_shapefile_path = None
-output_geojson_path = None
-columns = []
+uploaded_gdf = None  # store uploaded GeoDataFrame globally
 
-def natural_breaks(values, n_classes=6):
-    classifier = mapclassify.NaturalBreaks(values, k=n_classes)
-    return classifier.bins
 
 @app.get("/")
-async def index(request: Request):
-    global columns
-    return templates.TemplateResponse("index.html", {
-        "request": request,
-        "columns": columns,
-        "message": ""
-    })
+def index(request: Request):
+    return templates.TemplateResponse("index.html", {"request": request})
+
 
 @app.post("/upload")
-async def upload_file(request: Request, file: UploadFile = File(...)):
-    global uploaded_file_path, columns
-    temp_path = os.path.join(UPLOAD_DIR, file.filename)
-    contents = await file.read()
-    with open(temp_path, "wb") as f:
-        f.write(contents)
+async def upload_file(request: Request, file: UploadFile):
+    global uploaded_gdf
 
-    # If zipped shapefile, extract
-    if zipfile.is_zipfile(temp_path):
-        with zipfile.ZipFile(temp_path, 'r') as zip_ref:
-            extract_dir = tempfile.mkdtemp()
-            zip_ref.extractall(extract_dir)
-            shp_files = [f for f in os.listdir(extract_dir) if f.endswith(".shp")]
-            if not shp_files:
-                return templates.TemplateResponse("index.html", {
-                    "request": request,
-                    "columns": [],
-                    "message": "No .shp file found in ZIP"
-                })
-            uploaded_file_path = os.path.join(extract_dir, shp_files[0])
-    else:
-        uploaded_file_path = temp_path
+    filepath = os.path.join("data", file.filename)
+    with open(filepath, "wb") as f:
+        f.write(await file.read())
 
-    gdf = gpd.read_file(uploaded_file_path)
-    columns = [col for col in gdf.columns if np.issubdtype(gdf[col].dtype, np.number)]
+    try:
+        uploaded_gdf = gpd.read_file(filepath)
+    except Exception as e:
+        return {"error": f"Failed to read file: {e}"}
 
-    return templates.TemplateResponse("index.html", {
-        "request": request,
-        "columns": columns,
-        "message": "File uploaded successfully. Select column to generate contours."
-    })
+    numeric_columns = [
+        col
+        for col in uploaded_gdf.columns
+        if col != uploaded_gdf.geometry.name
+        and np.issubdtype(uploaded_gdf[col].dtype, np.number)
+    ]
+
+    return {"columns": numeric_columns}
+
 
 @app.post("/generate_contours")
-async def generate_contours(request: Request, column: str = Form(...)):
-    global uploaded_file_path, output_shapefile_path, output_geojson_path
-    if not uploaded_file_path:
-        return templates.TemplateResponse("index.html", {
-            "request": request,
-            "columns": columns,
-            "message": "No file uploaded."
-        })
+async def generate_contours(column: str = Form(...)):
+    global uploaded_gdf
+    if uploaded_gdf is None:
+        return {"error": "No file uploaded."}
 
-    gdf = gpd.read_file(uploaded_file_path)
-    if column not in gdf.columns:
-        return templates.TemplateResponse("index.html", {
-            "request": request,
-            "columns": columns,
-            "message": f"Column '{column}' not found in shapefile."
-        })
+    try:
+        values = uploaded_gdf[column].dropna()
+        classifier = mapclassify.NaturalBreaks(values, k=6)
+        breaks = classifier.bins
+    except Exception as e:
+        return {"error": f"Failed to compute breaks: {e}"}
 
-    # Grid interpolation
-    x = gdf.geometry.x
-    y = gdf.geometry.y
-    z = gdf[column].values
+    fig, ax = plt.subplots()
+    try:
+        cs = ax.tricontourf(
+            uploaded_gdf.geometry.centroid.x,
+            uploaded_gdf.geometry.centroid.y,
+            uploaded_gdf[column],
+            levels=np.concatenate(([values.min()], breaks)),
+            cmap="viridis",
+        )
+        plt.colorbar(cs, ax=ax)
+    except Exception as e:
+        return {"error": f"Failed to generate contours: {e}"}
 
-    xi = np.linspace(x.min(), x.max(), 100)
-    yi = np.linspace(y.min(), y.max(), 100)
-    xi, yi = np.meshgrid(xi, yi)
+    output_png = "static/output/contours.png"
+    fig.savefig(output_png)
+    plt.close(fig)
 
-    from scipy.interpolate import griddata
-    zi = griddata((x, y), z, (xi, yi), method='cubic')
+    uploaded_gdf["contour_class"] = classifier.find_bin(uploaded_gdf[column])
+    output_geojson = "data/contours.geojson"
+    uploaded_gdf.to_file(output_geojson, driver="GeoJSON")
 
-    # Natural breaks with 6 levels
-    levels = natural_breaks(z, n_classes=6)
+    return {"image": output_png, "geojson": "/download/geojson"}
 
-    # Generate contours
-    cs = plt.contour(xi, yi, zi, levels=levels)
-    polygons = []
-    values = []
-
-    # Use cs.allsegs instead of cs.collections
-    for i, segs in enumerate(cs.allsegs):
-        for contour in segs:
-            if len(contour) < 3:
-                continue
-            poly = Polygon(contour)
-            if poly.is_valid:
-                polygons.append(poly)
-                values.append(float(levels[i]))
-
-    # Save GeoDataFrame
-    contour_gdf = gpd.GeoDataFrame({column: values}, geometry=polygons, crs=gdf.crs)
-    output_shapefile_path = os.path.join(OUTPUT_DIR, "contours.shp")
-    output_geojson_path = os.path.join(OUTPUT_DIR, "contours.geojson")
-
-    contour_gdf.to_file(output_shapefile_path)
-    contour_gdf.to_file(output_geojson_path, driver="GeoJSON")
-
-    return templates.TemplateResponse("index.html", {
-        "request": request,
-        "columns": columns,
-        "message": "Contours generated successfully!"
-    })
-
-@app.get("/download/shapefile")
-async def download_shapefile():
-    if output_shapefile_path and os.path.exists(output_shapefile_path):
-        return FileResponse(output_shapefile_path, media_type="application/octet-stream", filename="contours.shp")
-    return {"error": "Shapefile not available."}
 
 @app.get("/download/geojson")
-async def download_geojson():
-    if output_geojson_path and os.path.exists(output_geojson_path):
-        return FileResponse(output_geojson_path, media_type="application/json", filename="contours.geojson")
-    return {"error": "GeoJSON not available."}
+def download_geojson():
+    filepath = "data/contours.geojson"
+    if not os.path.exists(filepath):
+        return {"error": "GeoJSON file not found."}
+    return FileResponse(filepath, media_type="application/json", filename="contours.geojson")

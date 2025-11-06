@@ -1,78 +1,77 @@
+<!-- templates/index.html -->
 <!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
     <title>Contour Generator</title>
-    <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css"/>
-    <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
-    <style>
-        body { font-family: Arial, sans-serif; margin: 20px; }
-        #map { height: 500px; margin-top: 20px; }
-    </style>
+    <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
     <h1>Contour Generator</h1>
 
-    <p>{{ message }}</p>
+    <div class="upload-section">
+        <label for="shapefile">Upload Shapefile or GeoPackage:</label>
+        <input type="file" id="shapefile">
+        <button id="upload-btn">Upload</button>
+    </div>
 
-    <!-- Upload Shapefile -->
-    <form action="/upload" method="post" enctype="multipart/form-data">
-        <input type="file" name="file" required>
-        <button type="submit">Upload</button>
-    </form>
+    <div class="column-section" style="display:none;">
+        <label for="column-select">Select Column:</label>
+        <select id="column-select"></select>
+        <button id="generate-btn">Generate Contours</button>
+    </div>
 
-    {% if columns %}
-    <!-- Column selection & generate contours -->
-    <form id="generate-form" action="/generate_contours" method="post">
-        <label for="column">Select column for contours:</label>
-        <select name="column" id="column">
-            {% for col in columns %}
-                <option value="{{ col }}">{{ col }}</option>
-            {% endfor %}
-        </select>
-        <button type="submit">Generate Contours</button>
-    </form>
-    {% endif %}
+    <div class="output-section">
+        <img id="contour-img" src="" alt="Contour will appear here">
+        <a id="download-link" href="" download>Download GeoJSON</a>
+    </div>
 
-    <!-- Download links -->
-    <p>
-        <a href="/download/shapefile" target="_blank">Download Shapefile</a> |
-        <a href="/download/geojson" target="_blank">Download GeoJSON</a>
-    </p>
+<script>
+const uploadBtn = document.getElementById("upload-btn");
+const shapefileInput = document.getElementById("shapefile");
+const columnSection = document.querySelector(".column-section");
+const columnSelect = document.getElementById("column-select");
+const generateBtn = document.getElementById("generate-btn");
+const contourImg = document.getElementById("contour-img");
+const downloadLink = document.getElementById("download-link");
 
-    <div id="map"></div>
+uploadBtn.addEventListener("click", async () => {
+    if (!shapefileInput.files.length) return alert("Select a file first.");
 
-    <script>
-        // Initialize Leaflet map
-        var map = L.map('map').setView([0, 0], 2);
+    const file = shapefileInput.files[0];
+    const formData = new FormData();
+    formData.append("file", file);
 
-        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-            attribution: '© OpenStreetMap contributors'
-        }).addTo(map);
+    const response = await fetch("/upload", { method: "POST", body: formData });
+    const data = await response.json();
 
-        // Load GeoJSON contours if available
-        async function loadContours() {
-            try {
-                const res = await fetch('/download/geojson');
-                if (!res.ok) return;
-                const data = await res.json();
-                const geojsonLayer = L.geoJSON(data, {
-                    style: function(feature) {
-                        const value = feature.properties[Object.keys(feature.properties)[0]];
-                        const color = `hsl(${(1 - value / Math.max(...data.features.map(f => f.properties[Object.keys(f.properties)[0]]))) * 240}, 100%, 50%)`;
-                        return { color: color, weight: 2, fillOpacity: 0.3 };
-                    },
-                    onEachFeature: function(feature, layer) {
-                        layer.bindPopup("Value: " + feature.properties[Object.keys(feature.properties)[0]]);
-                    }
-                }).addTo(map);
-                map.fitBounds(geojsonLayer.getBounds());
-            } catch (e) {
-                console.log("No contours loaded yet.");
-            }
-        }
+    if (data.error) return alert(data.error);
 
-        loadContours();
-    </script>
+    columnSelect.innerHTML = "";
+    data.columns.forEach(col => {
+        const option = document.createElement("option");
+        option.value = col;
+        option.textContent = col;
+        columnSelect.appendChild(option);
+    });
+
+    columnSection.style.display = "block";
+});
+
+generateBtn.addEventListener("click", async () => {
+    const column = columnSelect.value;
+    const formData = new FormData();
+    formData.append("column", column);
+
+    const response = await fetch("/generate_contours", { method: "POST", body: formData });
+    const data = await response.json();
+
+    if (data.error) return alert(data.error);
+
+    contourImg.src = data.image + "?t=" + new Date().getTime();
+    downloadLink.href = data.geojson;
+});
+</script>
+
 </body>
 </html>

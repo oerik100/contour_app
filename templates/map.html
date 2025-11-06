@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <title>Contour Map</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <style>
+        html, body {
+            margin: 0;
+            padding: 0;
+            height: 100%;
+        }
+        #map {
+            height: 90vh;
+            width: 100%;
+        }
+        .controls {
+            padding: 10px;
+            text-align: center;
+        }
+        a {
+            margin: 10px;
+        }
+    </style>
+</head>
+<body>
+    <div id="map"></div>
+
+    <div class="controls">
+        <a href="{{ geojson_file }}" download>⬇️ Download GeoJSON</a>
+        <a href="{{ shp_file }}" download>⬇️ Download Shapefile (ZIP)</a>
+        <a href="/">🏠 Back to Upload Page</a>
+    </div>
+
+    <script>
+        const map = L.map('map').setView([0, 0], 2);
+
+        // Base layer
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            maxZoom: 18,
+            attribution: '&copy; OpenStreetMap contributors'
+        }).addTo(map);
+
+        // Load contours
+        fetch('{{ geojson_file }}')
+            .then(response => response.json())
+            .then(data => {
+                const layer = L.geoJSON(data, {
+                    style: feature => ({
+                        color: '#0077cc',
+                        weight: 2,
+                        fillOpacity: 0.3
+                    })
+                }).addTo(map);
+                map.fitBounds(layer.getBounds());
+            })
+            .catch(err => console.error("Error loading GeoJSON:", err));
+    </script>
+</body>
+</html>
